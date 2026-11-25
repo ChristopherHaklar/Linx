@@ -51,7 +51,7 @@ Linx does **not** remove `ref` from every link, because some sites use it for re
 **Other changes**
 
 - **X / Twitter embeds:** Linx changes `x.com` and `twitter.com` post links (`/status/<id>`) to `fixvx.com`. Other X pages, such as broadcasts and profiles, stay on X. This includes `www.`, `m.` and `mobile.` links. To disable this, set `FIX_X_LINKS=false`.
-- **Instagram embeds:** Discord shows no embed for Instagram links. So Linx changes Instagram post and reel links to `vxinstagram.com`, which gives Discord the video or image. Story and profile links stay on Instagram. To disable this, set `FIX_INSTAGRAM_LINKS=false`. To use a different embed-fixer site, set `INSTAGRAM_FIX_HOST`. These sites often stop working, so check this first when Instagram embeds fail.
+- **Instagram embeds:** Discord shows no embed for Instagram links. So Linx changes Instagram post and reel links to `kkinstagram.com`, which gives Discord the video or image. Story and profile links stay on Instagram. To disable this, set `FIX_INSTAGRAM_LINKS=false`. To use a different embed-fixer site, set `INSTAGRAM_FIX_HOST`. These sites often stop working, so check this first when Instagram embeds fail.
 - **Product links:** Linx reduces these links to the product ID: Amazon `/dp/<ASIN>` (plus `smid` if present; old `/exec/obidos/ASIN/...` links too, which have the affiliate tag in the path), Best Buy `/site/<sku>.p`, Walmart `/ip/<id>`, Etsy `/listing/<id>/<name>`. On other Amazon pages, Linx removes the `/ref=...` path segment.
 - **YouTube share invites:** A `youtube.com/sharing/invite/<token>?s=<video>` link identifies the person who shared it. Linx changes it to a plain `/watch?v=<video>` link and does not open the invite. If the link has no video ID, Linx does not change it.
 - **Discord formatting:**
@@ -157,6 +157,17 @@ To run the tests with Docker, use this command. It runs as your user, so the tes
 ```sh
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/src -w /src linx python -m unittest
 ```
+
+## Health check
+
+The tests never use the network, so they cannot notice when an embed-fixer site stops working. `healthcheck.py` asks fixvx and the Instagram fixer for a known post, the same way Discord does. If a site gives no preview, Linx sends a DM to the owner of the Discord app:
+
+```sh
+docker exec linx python healthcheck.py             # sends a DM if a check fails
+docker exec linx python healthcheck.py --no-alert  # only prints the result
+```
+
+To run it every day, use a cron job or a systemd timer that runs the first command. If the DM says that a sample post is gone, put a different post in `X_SAMPLE` or `INSTAGRAM_SAMPLE`.
 
 ## Customizing
 

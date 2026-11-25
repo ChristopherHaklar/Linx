@@ -8,7 +8,7 @@ import discord
 from discord import app_commands
 from dotenv import load_dotenv
 
-from cleaner import extract_urls, find_cleanable_links_async
+from cleaner import DEFAULT_INSTAGRAM_FIX_HOST, extract_urls, find_cleanable_links_async
 from notify import (
     MAX_BUNDLE_SECONDS, Reaction, ReactionBundler, SettingsStore,
     format_reactions, format_reply, format_settings,
@@ -26,8 +26,7 @@ load_dotenv(ENV_FILE)
 TOKEN = os.environ.get("DISCORD_TOKEN")
 FIX_X = os.environ.get("FIX_X_LINKS", "true").lower() == "true"
 FIX_INSTAGRAM = os.environ.get("FIX_INSTAGRAM_LINKS", "true").lower() == "true"
-# Instagram embed fixers shut down often. Change this when the current one stops working.
-INSTAGRAM_FIX_HOST = os.environ.get("INSTAGRAM_FIX_HOST", "vxinstagram.com").strip() or "vxinstagram.com"
+INSTAGRAM_FIX_HOST = os.environ.get("INSTAGRAM_FIX_HOST", "").strip() or DEFAULT_INSTAGRAM_FIX_HOST
 SUPPRESS_ORIGINAL_EMBEDS = os.environ.get("SUPPRESS_ORIGINAL_EMBEDS", "true").lower() == "true"
 EXPAND_SHORT_LINKS = os.environ.get("EXPAND_SHORT_LINKS", "true").lower() == "true"
 DATA_DIR = Path(os.environ.get("LINX_DATA_DIR", HERE / "data"))

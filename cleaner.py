@@ -165,6 +165,9 @@ YOUTUBE_INVITE_RE = re.compile(r"/sharing/invite/[^/]+/?")
 YOUTUBE_VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
 
 FIX_X_HOST = "fixvx.com"
+# Instagram embed fixers shut down often; healthcheck.py notices when this one does.
+# The INSTAGRAM_FIX_HOST env var overrides it.
+DEFAULT_INSTAGRAM_FIX_HOST = "kkinstagram.com"
 
 TRAILING_PUNCT = ".,!?;:"
 

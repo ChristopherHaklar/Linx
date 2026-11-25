@@ -1,0 +1,124 @@
+"""Check that the embed-fixer sites still give Discord a preview, and DM the bot's owner when one doesn't.
+
+The unit tests never touch the network, so they can't notice a fixer site dying. This asks each
+fixer for a known post the way Discord's preview bot does. Run it on a schedule inside the running
+container:
+
+    docker exec linx python healthcheck.py            # DMs the app owner on failure
+    docker exec linx python healthcheck.py --no-alert # just print
+"""
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+
+from cleaner import DEFAULT_INSTAGRAM_FIX_HOST, clean_url
+
+DISCORD_UA = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
+DISCORD_API = "https://discord.com/api/v10"
+# Long-lived public posts. If one is ever deleted, swap in another.
+X_SAMPLE = "https://x.com/jack/status/20"
+INSTAGRAM_SAMPLE = "https://www.instagram.com/p/Df-OIYll1cj/"
+MAX_BYTES = 512 * 1024
+PREVIEW_META_RE = re.compile(
+    r"""<meta[^>]+(?:property|name)=["'](?:og|twitter):(?:title|description|image|video)["'][^>]*"""
+    r"""content=["'][^"']+["']""",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class Fetched:
+    status: int
+    content_type: str
+    body: str
+
+
+def fetch(url: str) -> Fetched:
+    request = urllib.request.Request(url, headers={"User-Agent": DISCORD_UA})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:  # follows redirects
+            content_type = response.headers.get_content_type()
+            body = response.read(MAX_BYTES) if content_type == "text/html" else b""
+            return Fetched(response.status, content_type, body.decode("utf-8", "replace"))
+    except urllib.error.HTTPError as error:
+        return Fetched(error.code, error.headers.get_content_type(), "")
+
+
+def gives_preview(page: Fetched) -> bool:
+    """Discord previews a page with og/twitter tags, or media served directly (what kkinstagram does)."""
+    if page.status != 200:
+        return False
+    if page.content_type.split("/")[0] in ("image", "video"):
+        return True
+    return page.content_type == "text/html" and bool(PREVIEW_META_RE.search(page.body))
+
+
+def describe(page: Fetched) -> str:
+    return f"HTTP {page.status}, {page.content_type or 'no content type'}"
+
+
+def check(name: str, sample: str, fixed: str) -> str | None:
+    """Return a problem description, or None when the fixer works."""
+    try:
+        page = fetch(fixed)
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        return f"{name}: {fixed} could not be reached ({error})."
+    if gives_preview(page):
+        return None
+    try:
+        original_ok = gives_preview(fetch(sample))
+    except (urllib.error.URLError, TimeoutError, OSError):
+        original_ok = True  # can't tell; blame the fixer, which is the usual culprit
+    if not original_ok:
+        return f"{name}: the sample post {sample} seems gone. Swap in another one in healthcheck.py."
+    return f"{name}: {fixed} gives Discord no preview ({describe(page)}). The fixer site may be down."
+
+
+def run_checks() -> list[str]:
+    # Same settings bot.py reads; importing bot would start a second client.
+    checks = []
+    if os.environ.get("FIX_X_LINKS", "true").lower() == "true":
+        checks.append(("X", X_SAMPLE, clean_url(X_SAMPLE)))
+    if os.environ.get("FIX_INSTAGRAM_LINKS", "true").lower() == "true":
+        host = os.environ.get("INSTAGRAM_FIX_HOST", "").strip() or DEFAULT_INSTAGRAM_FIX_HOST
+        checks.append(("Instagram", INSTAGRAM_SAMPLE, clean_url(INSTAGRAM_SAMPLE, instagram_host=host)))
+    return [problem for problem in (check(*c) for c in checks) if problem]
+
+
+def discord_api(token: str, method: str, path: str, payload: dict | None = None) -> dict:
+    request = urllib.request.Request(
+        DISCORD_API + path, method=method,
+        data=json.dumps(payload).encode() if payload is not None else None,
+        headers={"Authorization": f"Bot {token}", "Content-Type": "application/json",
+                 "User-Agent": "DiscordBot (https://github.com/ChristopherHaklar/Linx, 1.0)"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def alert_owner(token: str, problems: list[str]) -> None:
+    app = discord_api(token, "GET", "/oauth2/applications/@me")
+    owner_id = (app.get("team") or {}).get("owner_user_id") or app["owner"]["id"]
+    channel = discord_api(token, "POST", "/users/@me/channels", {"recipient_id": owner_id})
+    text = "**Linx health check failed**\n" + "\n".join(f"- {p}" for p in problems)
+    discord_api(token, "POST", f"/channels/{channel['id']}/messages", {"content": text[:2000]})
+
+
+def main() -> int:
+    problems = run_checks()
+    if not problems:
+        print("All embed fixers give Discord a preview.")
+        return 0
+    print("\n".join(problems), file=sys.stderr)
+    if "--no-alert" not in sys.argv:
+        alert_owner(os.environ["DISCORD_TOKEN"], problems)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
