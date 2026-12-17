@@ -7,12 +7,22 @@ known post and reel. Run it on a schedule inside the running container:
 
     docker exec linx python healthcheck.py            # DMs the app owner on failure
     docker exec linx python healthcheck.py --no-alert # just print
+
+When the check can't run at all (the container is down, the check hangs, or its DM fails), nothing in
+the container can say so. So the systemd service that runs it has an OnFailure= handler that runs this
+file on the host instead, with Linx's .env, to DM the owner what went wrong:
+
+    python3 healthcheck.py --failed-run               # DMs the app owner that the check couldn't finish
+
+Exit codes: 0 all checks passed, 2 a check failed (and the owner was DMed), anything else the check
+couldn't finish.
 """
 
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -26,6 +36,8 @@ DISCORD_API = "https://discord.com/api/v10"
 X_SAMPLE = "https://x.com/jack/status/20"
 INSTAGRAM_SAMPLE = "https://www.instagram.com/p/Df-OIYll1cj/"
 INSTAGRAM_REEL_SAMPLE = "https://www.instagram.com/reel/Chunk8-jurw/"  # on Instagram's own account
+CONTAINER = "linx"
+SERVICE = "linx-healthcheck.service"
 MAX_BYTES = 512 * 1024
 PREVIEW_META_RE = re.compile(
     r"""<meta[^>]+(?:property|name)=["'](?:og|twitter):(?:title|description|image|video)["'][^>]*"""
@@ -145,15 +157,41 @@ def discord_api(token: str, method: str, path: str, payload: dict | None = None)
         return json.load(response)
 
 
-def alert_owner(token: str, problems: list[str]) -> None:
+def alert_owner(token: str, problems: list[str], title: str = "Linx health check failed") -> None:
     app = discord_api(token, "GET", "/oauth2/applications/@me")
     owner_id = (app.get("team") or {}).get("owner_user_id") or app["owner"]["id"]
     channel = discord_api(token, "POST", "/users/@me/channels", {"recipient_id": owner_id})
-    text = "**Linx health check failed**\n" + "\n".join(f"- {p}" for p in problems)
+    text = f"**{title}**\n" + "\n".join(f"- {p}" for p in problems)
     discord_api(token, "POST", f"/channels/{channel['id']}/messages", {"content": text[:2000]})
 
 
+def output(command: list[str]) -> str:
+    """What a host command prints, or why it couldn't run."""
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"({command[0]} failed: {error})"
+    return (done.stdout or done.stderr).strip()
+
+
+def failed_run_report() -> list[str]:
+    """Why the last scheduled check didn't finish: the container's state and the run's last log lines."""
+    state = output(["docker", "inspect", "-f", "{{.State.Status}}", CONTAINER]) or "unknown"
+    lines = output(["journalctl", "--user", "-u", SERVICE, "-n", "6", "-o", "cat", "--no-pager"])
+    report = [f"Container `{CONTAINER}` is {state}." if "No such object" not in state
+              else f"Container `{CONTAINER}` doesn't exist."]
+    if lines:
+        report.append("Last log lines:\n```\n" + lines[-1500:] + "\n```")
+    return report
+
+
 def main() -> int:
+    if "--failed-run" in sys.argv:
+        report = failed_run_report()
+        print("\n".join(report), file=sys.stderr)
+        if "--no-alert" not in sys.argv:
+            alert_owner(os.environ["DISCORD_TOKEN"], report, "Linx health check couldn't finish")
+        return 0
     problems = run_checks()
     if not problems:
         print("All checks passed: the embed fixers give Discord a preview, and Linx's own embeds have what they need.")
@@ -161,7 +199,9 @@ def main() -> int:
     print("\n".join(problems), file=sys.stderr)
     if "--no-alert" not in sys.argv:
         alert_owner(os.environ["DISCORD_TOKEN"], problems)
-    return 1
+    # 2, not 1: a check failed and the owner was told. A crash exits 1, which the systemd service treats
+    # as a run that couldn't finish and reports with --failed-run.
+    return 2
 
 
 if __name__ == "__main__":

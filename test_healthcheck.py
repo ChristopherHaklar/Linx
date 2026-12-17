@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import healthcheck
 import igmedia
-from healthcheck import Fetched, check, check_ffmpeg, check_instagram_reader, gives_preview
+from healthcheck import Fetched, check, check_ffmpeg, check_instagram_reader, failed_run_report, gives_preview
 
 TAGGED = '<html><head><meta property="og:title" content="jack (@jack)" /></head></html>'
 EMPTY_TAGS = '<html><head><meta property="og:image" content="" /></head></html>'
@@ -83,6 +83,22 @@ class FfmpegTests(unittest.TestCase):
             self.assertIn("ffmpeg is missing", check_ffmpeg())
         with patch.object(healthcheck.shutil, "which", return_value="/usr/bin/ffmpeg"):
             self.assertIsNone(check_ffmpeg())
+
+
+
+class FailedRunTests(unittest.TestCase):
+    def report(self, state, lines):
+        answers = {"docker": state, "journalctl": lines}
+        with patch.object(healthcheck, "output", side_effect=lambda command: answers[command[0]]):
+            return failed_run_report()
+
+    def test_container_down(self):
+        report = self.report("exited", "Error response from daemon: container linx is not running")
+        self.assertEqual(report[0], "Container `linx` is exited.")
+        self.assertIn("container linx is not running", report[1])
+
+    def test_container_gone(self):
+        self.assertEqual(self.report("Error: No such object: linx", "")[0], "Container `linx` doesn't exist.")
 
 
 if __name__ == "__main__":
