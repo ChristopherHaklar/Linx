@@ -168,14 +168,14 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/src -w /src linx python -m
 
 ## Health check
 
-The tests never use the network, so they cannot notice when an embed-fixer site stops working. `healthcheck.py` asks fixvx and the Instagram fixer for a known post, the same way Discord does. If a site gives no preview, Linx sends a DM to the owner of the Discord app:
+The tests never use the network, so they cannot notice when an embed-fixer site stops working or Instagram starts blocking yt-dlp. `healthcheck.py` asks fixvx and the Instagram fixer for a known post, the same way Discord does. It also has yt-dlp read a known Instagram post and reel (for Linx's own Instagram embeds), and checks that ffmpeg is installed (for X GIFs). If a check fails, Linx sends a DM to the owner of the Discord app:
 
 ```sh
 docker exec linx python healthcheck.py             # sends a DM if a check fails
 docker exec linx python healthcheck.py --no-alert  # only prints the result
 ```
 
-To run it every day, use a cron job or a systemd timer that runs the first command. If the DM says that a sample post is gone, put a different post in `X_SAMPLE` or `INSTAGRAM_SAMPLE`.
+To run it every day, use a cron job or a systemd timer that runs the first command. If the DM says that a sample post is gone, put a different post in `X_SAMPLE`, `INSTAGRAM_SAMPLE` or `INSTAGRAM_REEL_SAMPLE`. If yt-dlp can't read Instagram, rebuild the image first: that installs the latest yt-dlp.
 
 ## Customizing
 

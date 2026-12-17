@@ -1,8 +1,9 @@
-"""Check that the embed-fixer sites still give Discord a preview, and DM the bot's owner when one doesn't.
+"""Check that the embed-fixer sites still give Discord a preview, that yt-dlp can still read Instagram
+for Linx's own Instagram embeds, and that ffmpeg is there for X GIFs. DM the bot's owner when one fails.
 
-The unit tests never touch the network, so they can't notice a fixer site dying. This asks each
-fixer for a known post the way Discord's preview bot does. Run it on a schedule inside the running
-container:
+The unit tests never touch the network, so they can't notice a fixer site dying or Instagram blocking
+yt-dlp. This asks each fixer for a known post the way Discord's preview bot does, and has yt-dlp read a
+known post and reel. Run it on a schedule inside the running container:
 
     docker exec linx python healthcheck.py            # DMs the app owner on failure
     docker exec linx python healthcheck.py --no-alert # just print
@@ -11,6 +12,7 @@ container:
 import json
 import os
 import re
+import shutil
 import sys
 import urllib.error
 import urllib.request
@@ -23,6 +25,7 @@ DISCORD_API = "https://discord.com/api/v10"
 # Long-lived public posts. If one is ever deleted, swap in another.
 X_SAMPLE = "https://x.com/jack/status/20"
 INSTAGRAM_SAMPLE = "https://www.instagram.com/p/Df-OIYll1cj/"
+INSTAGRAM_REEL_SAMPLE = "https://www.instagram.com/reel/Chunk8-jurw/"  # on Instagram's own account
 MAX_BYTES = 512 * 1024
 PREVIEW_META_RE = re.compile(
     r"""<meta[^>]+(?:property|name)=["'](?:og|twitter):(?:title|description|image|video)["'][^>]*"""
@@ -79,6 +82,40 @@ def check(name: str, sample: str, fixed: str) -> str | None:
     return f"{name}: {fixed} gives Discord no preview ({describe(page)}). The fixer site may be down."
 
 
+def check_instagram_reader(sample: str, video: bool) -> str | None:
+    """Return a problem description, or None when yt-dlp reads `sample` with its photos (or, with
+    video, a whole MP4 Linx can upload)."""
+    import igmedia  # only here: the fixer checks don't need yt-dlp
+
+    if igmedia.yt_dlp is None:
+        return "Instagram embeds: yt-dlp isn't installed, so Linx posts the fixer link. Rebuild the image."
+    version = igmedia.yt_dlp.version.__version__
+    kind, code = igmedia.post_link(sample, None)
+    try:
+        post = igmedia.parse_info(igmedia.extract(sample), kind, code)
+    except Exception as error:  # yt-dlp raises its own errors for blocked, private and deleted posts
+        reason = str(error).splitlines()[0].removeprefix("ERROR: ")[:200]
+        try:
+            sample_ok = gives_preview(fetch(sample))
+        except (urllib.error.URLError, TimeoutError, OSError):
+            sample_ok = True  # can't tell; blame yt-dlp
+        if not sample_ok:
+            return f"Instagram embeds: the sample post {sample} seems gone. Swap in another one in healthcheck.py."
+        return (f"Instagram embeds: yt-dlp {version} can't read {sample} ({reason}). Instagram may be "
+                f"blocking Linx, or yt-dlp needs an update: rebuild the image to get the latest one.")
+    if post is None or not post.items or (video and not post.items[0].videos):
+        what = "whole MP4 for the reel" if video else "photos in the post"
+        return (f"Instagram embeds: yt-dlp {version} read {sample} but found no {what}. Instagram may have "
+                f"changed its pages: rebuild the image to get the latest yt-dlp.")
+    return None
+
+
+def check_ffmpeg() -> str | None:
+    if shutil.which("ffmpeg") is None:
+        return "X embeds: ffmpeg is missing, so X GIFs are uploaded as MP4s that don't loop. Rebuild the image."
+    return None
+
+
 def run_checks() -> list[str]:
     # Same settings bot.py reads; importing bot would start a second client.
     checks = []
@@ -87,7 +124,14 @@ def run_checks() -> list[str]:
     if os.environ.get("FIX_INSTAGRAM_LINKS", "true").lower() == "true":
         host = os.environ.get("INSTAGRAM_FIX_HOST", "").strip() or DEFAULT_INSTAGRAM_FIX_HOST
         checks.append(("Instagram", INSTAGRAM_SAMPLE, clean_url(INSTAGRAM_SAMPLE, instagram_host=host)))
-    return [problem for problem in (check(*c) for c in checks) if problem]
+    problems = [check(*c) for c in checks]
+    if os.environ.get("FIX_X_LINKS", "true").lower() == "true" and os.environ.get("X_API_EMBEDS", "true").lower() == "true":
+        problems.append(check_ffmpeg())
+    if (os.environ.get("FIX_INSTAGRAM_LINKS", "true").lower() == "true"
+            and os.environ.get("INSTAGRAM_EMBEDS", "true").lower() == "true"):
+        problems.append(check_instagram_reader(INSTAGRAM_SAMPLE, video=False))
+        problems.append(check_instagram_reader(INSTAGRAM_REEL_SAMPLE, video=True))
+    return [problem for problem in problems if problem]
 
 
 def discord_api(token: str, method: str, path: str, payload: dict | None = None) -> dict:
@@ -112,7 +156,7 @@ def alert_owner(token: str, problems: list[str]) -> None:
 def main() -> int:
     problems = run_checks()
     if not problems:
-        print("All embed fixers give Discord a preview.")
+        print("All checks passed: the embed fixers give Discord a preview, and Linx's own embeds have what they need.")
         return 0
     print("\n".join(problems), file=sys.stderr)
     if "--no-alert" not in sys.argv:
