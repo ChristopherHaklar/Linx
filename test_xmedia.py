@@ -454,7 +454,7 @@ class ReplyTests(unittest.IsolatedAsyncioTestCase):
         self.embed = discord.Embed(title="post")
         self.file = discord.File(io.BytesIO(b"mp4"), filename="x.mp4")
         self.xmedia = SimpleNamespace(render=AsyncMock(return_value=Rendered(self.CLEAN, [self.embed], [self.file], 100, "GIF 1 KB")))
-        self.bot = SimpleNamespace(xmedia=self.xmedia)
+        self.bot = SimpleNamespace(xmedia=self.xmedia, igmedia=None)
 
     async def reply(self, links, **settings):
         await bot.reply_with_links(self.bot, self.message, links, ServerSettings(**settings))

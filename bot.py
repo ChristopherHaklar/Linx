@@ -16,6 +16,7 @@ from notify import (
 )
 from server_settings import ServerSettings, ServerSettingsStore, format_server_settings
 from shortlinks import ShortLinkExpander, short_link_target
+from igmedia import IgMedia
 from xmedia import MAX_EMBEDS, MAX_FILES, XMedia, post_id
 
 HERE = Path(__file__).parent
@@ -33,6 +34,8 @@ SUPPRESS_ORIGINAL_EMBEDS = os.environ.get("SUPPRESS_ORIGINAL_EMBEDS", "true").lo
 EXPAND_SHORT_LINKS = os.environ.get("EXPAND_SHORT_LINKS", "true").lower() == "true"
 # Post X links as Linx's own embed from the FxEmbed API, with GIFs and videos uploaded. Falls back to fixvx.
 X_API_EMBEDS = os.environ.get("X_API_EMBEDS", "true").lower() == "true"
+# Post Instagram links as Linx's own embed, read with yt-dlp, with photos and videos uploaded. Falls back to the fixer link.
+INSTAGRAM_EMBEDS = os.environ.get("INSTAGRAM_EMBEDS", "true").lower() == "true"
 DM_UPLOAD_LIMIT = 10 * 1024 * 1024
 DATA_DIR = Path(os.environ.get("LINX_DATA_DIR", HERE / "data"))
 # The environment sets each server's defaults; /server settings overrides them per server.
@@ -53,6 +56,7 @@ class LinxBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.expander = ShortLinkExpander() if EXPAND_SHORT_LINKS else None
         self.xmedia = XMedia() if X_API_EMBEDS else None
+        self.igmedia = IgMedia(INSTAGRAM_FIX_HOST) if INSTAGRAM_EMBEDS and IgMedia.available() else None
         self.settings = SettingsStore(DATA_DIR / "linx.db")
         self.server_settings = ServerSettingsStore(DATA_DIR / "linx.db", DEFAULT_SERVER_SETTINGS)
         self.bundler = ReactionBundler(self.send_reaction_bundle)
@@ -67,6 +71,8 @@ class LinxBot(discord.Client):
             await self.expander.close()
         if self.xmedia:
             await self.xmedia.close()
+        if self.igmedia:
+            await self.igmedia.close()
         self.bundler.cancel_all()
         self.settings.close()
         self.server_settings.close()
@@ -224,30 +230,43 @@ async def on_message(message: discord.Message) -> None:
             log.info("No Manage Messages permission in %s, so the original embed stays", where(message.channel, message.guild))
 
 
+def embed_site(bot: LinxBot, link: str, settings: ServerSettings) -> str | None:
+    """"X" or "Instagram" when Linx can make its own embed for this link, else None."""
+    if bot.xmedia is not None and settings.fix_x_links and post_id(link):
+        return "X"
+    if bot.igmedia is not None and settings.fix_instagram_links and bot.igmedia.post_link(link):
+        return "Instagram"
+    return None
+
+
 async def reply_with_links(bot: LinxBot, message: discord.Message, links: list[str], settings: ServerSettings) -> discord.Message:
-    """Reply with the cleaned links. X post links become Linx's own embed with uploaded media when the
-    FxEmbed API has the post, plus the clean x.com link in <...> so Discord doesn't add its own preview.
-    Any link it can't show stays a link (fixvx for X)."""
+    """Reply with the cleaned links. X and Instagram post links become Linx's own embed with uploaded
+    media, plus the clean link in <...> so Discord doesn't add its own preview. Any link it can't show
+    stays a link (fixvx for X, the embed-fixer site for Instagram)."""
     place = where(message.channel, message.guild)
-    if bot.xmedia is None or not settings.fix_x_links or not any(post_id(link) for link in links):
+    sites = [embed_site(bot, link, settings) for link in links]
+    if not any(sites):
         return await plain_reply(message, links, place)
     if message.guild is not None:
         allowed = message.channel.permissions_for(message.guild.me)
         missing = [name for name, ok in (("Embed Links", allowed.embed_links), ("Attach Files", allowed.attach_files)) if not ok]
         if missing:
-            log.info("No %s permission in %s, posting fixvx instead of Linx's X embed", " or ".join(missing), place)
+            log.info("No %s permission in %s, posting links instead of Linx's own embeds", " or ".join(missing), place)
             return await plain_reply(message, links, place)
 
     budget = message.guild.filesize_limit if message.guild is not None else DM_UPLOAD_LIMIT
     lines, embeds, files, size, done = [], [], [], 0, []
-    # With one X post, the reply also shows the posts it quotes and replies to. With several, there's no
-    # room for that within Discord's 10 cards, so each just shows its quote inside its card.
-    context = sum(1 for link in links if post_id(link)) == 1
+    # With one post to embed, an X reply also shows the posts it quotes and replies to. With several,
+    # there's no room for that within Discord's 10 cards, so each X card shows its quote inside it.
+    context = sum(1 for site in sites if site) == 1
     async with message.channel.typing():
-        for link in links:
+        for link, site in zip(links, sites):
             rendered = None
-            if post_id(link):
-                rendered = await bot.xmedia.render(link, budget - size, MAX_EMBEDS - len(embeds), MAX_FILES - len(files), context)
+            room = (budget - size, MAX_EMBEDS - len(embeds), MAX_FILES - len(files))
+            if site == "X":
+                rendered = await bot.xmedia.render(link, *room, context)
+            elif site == "Instagram":
+                rendered = await bot.igmedia.render(link, *room)
             if rendered is None:
                 lines.append(link)
                 done.append(describe_link(link))
@@ -256,7 +275,8 @@ async def reply_with_links(bot: LinxBot, message: discord.Message, links: list[s
                 embeds += rendered.embeds
                 files += rendered.files
                 size += rendered.size
-                done.append(f"X embed for post {post_id(link)} ({rendered.kind})")
+                post = post_id(link) if site == "X" else bot.igmedia.post_link(link)[1]
+                done.append(f"{site} embed for post {post} ({rendered.kind})")
                 if rendered.more:
                     lines.append(f"-# More context on X: <https://x.com/i/status/{rendered.more}>")
     if not embeds:
@@ -264,7 +284,7 @@ async def reply_with_links(bot: LinxBot, message: discord.Message, links: list[s
     try:
         reply = await message.reply("\n".join(lines), embeds=embeds, files=files, mention_author=False)
     except discord.HTTPException as exc:  # e.g. upload too large after all
-        log.info("Could not post X embeds in %s, posting links instead: %s", place, exc)
+        log.info("Could not post Linx's own embeds in %s, posting links instead: %s", place, exc)
         return await plain_reply(message, links, place)
     log.info("Replied to %s in %s: %s", message.id, place, "; ".join(done))
     return reply
