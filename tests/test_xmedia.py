@@ -12,10 +12,10 @@ import discord
 _tmp = tempfile.TemporaryDirectory()
 os.environ.setdefault("LINX_DATA_DIR", _tmp.name)
 
-import bot  # noqa: E402
-from server_settings import ServerSettings  # noqa: E402
-import xmedia  # noqa: E402
-from xmedia import (  # noqa: E402
+from linx import bot  # noqa: E402
+from linx.server_settings import ServerSettings  # noqa: E402
+from linx import xmedia  # noqa: E402
+from linx.xmedia import (  # noqa: E402
     CONTEXT_COLOR, EMBED_COLOR, Post, Rendered, XMedia, build_embeds, mp4_to_gif, parse_post, parse_status, post_id, short_number,
 )
 
@@ -346,7 +346,7 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         return xm
 
     async def test_gif_shown_as_gif_in_embed(self):
-        with patch("xmedia.mp4_to_gif", AsyncMock(return_value=b"G" * 300)):
+        with patch("linx.xmedia.mp4_to_gif", AsyncMock(return_value=b"G" * 300)):
             rendered = await self.xmedia(api_answer([GIF]), {GIF_MP4: b"x" * 100}).render(self.LINK, 1000)
         self.assertEqual(len(rendered.embeds), 1)
         self.assertEqual([f.filename for f in rendered.files], ["x-2133131447443566986-1.gif"])
@@ -356,7 +356,7 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rendered.kind, "GIF 1 KB")
 
     async def test_gif_stays_mp4_when_conversion_fails(self):
-        with patch("xmedia.mp4_to_gif", AsyncMock(return_value=None)), self.assertLogs("linx.xmedia", "INFO") as logs:
+        with patch("linx.xmedia.mp4_to_gif", AsyncMock(return_value=None)), self.assertLogs("linx.xmedia", "INFO") as logs:
             rendered = await self.xmedia(api_answer([GIF]), {GIF_MP4: b"x" * 100}).render(self.LINK, 1000)
         self.assertIn("won't loop", logs.output[0])
         self.assertEqual(rendered.kind, "GIF as MP4 1 KB")
@@ -365,13 +365,13 @@ class RenderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rendered.size, 100)
 
     async def test_gif_stays_mp4_when_gif_too_big(self):
-        with patch("xmedia.mp4_to_gif", AsyncMock(return_value=b"G" * 2000)):
+        with patch("linx.xmedia.mp4_to_gif", AsyncMock(return_value=b"G" * 2000)):
             rendered = await self.xmedia(api_answer([GIF]), {GIF_MP4: b"x" * 100}).render(self.LINK, 1000)
         self.assertEqual([f.filename for f in rendered.files], ["x-2133131447443566986-1.mp4"])
 
     async def test_video_not_converted(self):
         convert = AsyncMock(return_value=b"G")
-        with patch("xmedia.mp4_to_gif", convert):
+        with patch("linx.xmedia.mp4_to_gif", convert):
             rendered = await self.xmedia(api_answer([VIDEO]), {VIDEO["formats"][2]["url"]: b"x" * 100}).render(self.LINK, 1000)
         convert.assert_not_called()
         self.assertEqual([f.filename for f in rendered.files], ["x-2133131447443566986-1.mp4"])

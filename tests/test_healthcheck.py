@@ -1,9 +1,9 @@
 import unittest
 from unittest.mock import patch
 
-import healthcheck
-import igmedia
-from healthcheck import Fetched, check, check_ffmpeg, check_instagram_reader, failed_run_report, gives_preview
+from linx import healthcheck
+from linx import igmedia
+from linx.healthcheck import Fetched, check, check_ffmpeg, check_instagram_reader, failed_run_report, gives_preview
 
 TAGGED = '<html><head><meta property="og:title" content="jack (@jack)" /></head></html>'
 EMPTY_TAGS = '<html><head><meta property="og:image" content="" /></head></html>'

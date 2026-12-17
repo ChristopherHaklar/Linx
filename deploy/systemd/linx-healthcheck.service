@@ -1,0 +1,13 @@
+[Unit]
+Description=Linx: check the embed fixers, yt-dlp (Instagram) and ffmpeg (X GIFs)
+After=docker.service network-online.target
+# When the check can't finish (container down, a hang, or its own DM failing), DM from the host instead.
+OnFailure=linx-healthcheck-failed.service
+
+[Service]
+Type=oneshot
+# Runs the check inside the running container; it DMs the Linx app owner when a check fails.
+ExecStart=/usr/bin/docker exec linx python -m linx.healthcheck
+# 2 = a check failed and the owner was already DMed; only other exits count as a run that couldn't finish.
+SuccessExitStatus=2
+TimeoutStartSec=120

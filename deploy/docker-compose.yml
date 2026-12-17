@@ -1,0 +1,19 @@
+# Runs Linx in Docker. From the repo root: docker compose -f deploy/docker-compose.yml up -d --build
+# Paths are relative to this file. To keep the compose file elsewhere (as with a folder of other
+# services), point build: at the repo and env_file: at your .env.
+services:
+  linx:
+    build: ..
+    image: linx:latest
+    container_name: linx
+    restart: unless-stopped
+    # Outbound-only Discord bot: no ports to publish.
+    env_file: ../.env
+    environment:
+      - TZ=${TZ:-America/Los_Angeles}
+    volumes:
+      # Server settings and per-user notification settings (SQLite)
+      - linx-data:/data
+
+volumes:
+  linx-data:

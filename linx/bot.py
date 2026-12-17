@@ -9,19 +9,20 @@ import discord
 from discord import app_commands
 from dotenv import load_dotenv
 
-from cleaner import DEFAULT_INSTAGRAM_FIX_HOST, extract_urls, find_cleanable_links_async
-from notify import (
+from .cleaner import DEFAULT_INSTAGRAM_FIX_HOST, extract_urls, find_cleanable_links_async
+from .notify import (
     MAX_BUNDLE_SECONDS, Reaction, ReactionBundler, SettingsStore,
     format_reactions, format_reply, format_settings,
 )
-from server_settings import ServerSettings, ServerSettingsStore, format_server_settings
-from shortlinks import ShortLinkExpander, short_link_target
-from igmedia import IgMedia
-from xmedia import MAX_EMBEDS, MAX_FILES, XMedia, post_id
+from .server_settings import ServerSettings, ServerSettingsStore, format_server_settings
+from .shortlinks import ShortLinkExpander, short_link_target
+from .igmedia import IgMedia
+from .xmedia import MAX_EMBEDS, MAX_FILES, XMedia, post_id
 
-HERE = Path(__file__).parent
-ENV_FILE = HERE / ".env"
-ENV_EXAMPLE = HERE / ".env.example"
+# The repo root, one level above this package: .env, .env.example and data/ live there.
+ROOT = Path(__file__).resolve().parent.parent
+ENV_FILE = ROOT / ".env"
+ENV_EXAMPLE = ROOT / ".env.example"
 TOKEN_PLACEHOLDER = "your-bot-token-here"
 
 load_dotenv(ENV_FILE)
@@ -37,7 +38,7 @@ X_API_EMBEDS = os.environ.get("X_API_EMBEDS", "true").lower() == "true"
 # Post Instagram links as Linx's own embed, read with yt-dlp, with photos and videos uploaded. Falls back to the fixer link.
 INSTAGRAM_EMBEDS = os.environ.get("INSTAGRAM_EMBEDS", "true").lower() == "true"
 DM_UPLOAD_LIMIT = 10 * 1024 * 1024
-DATA_DIR = Path(os.environ.get("LINX_DATA_DIR", HERE / "data"))
+DATA_DIR = Path(os.environ.get("LINX_DATA_DIR", ROOT / "data"))
 # The environment sets each server's defaults; /server settings overrides them per server.
 DEFAULT_SERVER_SETTINGS = ServerSettings(
     fix_x_links=FIX_X, fix_instagram_links=FIX_INSTAGRAM, expand_short_links=EXPAND_SHORT_LINKS, hide_original_embeds=SUPPRESS_ORIGINAL_EMBEDS,
@@ -516,6 +517,3 @@ def main() -> None:
             "then run Linx again."
         )
 
-
-if __name__ == "__main__":
-    main()

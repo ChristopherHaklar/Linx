@@ -1,0 +1,11 @@
+[Unit]
+Description=Linx: DM the owner that the health check couldn't finish
+
+[Service]
+Type=oneshot
+# Runs on the host, so it works when Linx's container is down. Change the two paths to your Linx .env
+# (for DISCORD_TOKEN) and your checkout of this repo. %h is your home folder.
+EnvironmentFile=%h/DockerServices/linx/.env
+WorkingDirectory=%h/DevShop/Linx
+ExecStart=/usr/bin/python3 -m linx.healthcheck --failed-run
+TimeoutStartSec=120

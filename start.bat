@@ -18,5 +18,5 @@ if errorlevel 1 (
     .venv\Scripts\python -m pip install -q --disable-pip-version-check -r requirements.txt
 )
 
-.venv\Scripts\python bot.py
+.venv\Scripts\python -m linx
 pause

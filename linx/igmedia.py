@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 import aiohttp
 import discord
 
-from xmedia import DESCRIPTION_LIMIT, MAX_PHOTOS, Rendered, cut, human_size, short_number
+from .xmedia import DESCRIPTION_LIMIT, MAX_PHOTOS, Rendered, cut, human_size, short_number
 
 try:
     import yt_dlp

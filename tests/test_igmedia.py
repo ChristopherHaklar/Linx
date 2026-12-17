@@ -10,11 +10,11 @@ import discord
 _tmp = tempfile.TemporaryDirectory()
 os.environ.setdefault("LINX_DATA_DIR", _tmp.name)
 
-import bot  # noqa: E402
-import igmedia  # noqa: E402
-from igmedia import EMBED_COLOR, IgMedia, parse_info, post_link  # noqa: E402
-from server_settings import ServerSettings  # noqa: E402
-from xmedia import Rendered  # noqa: E402
+from linx import bot  # noqa: E402
+from linx import igmedia  # noqa: E402
+from linx.igmedia import EMBED_COLOR, IgMedia, parse_info, post_link  # noqa: E402
+from linx.server_settings import ServerSettings  # noqa: E402
+from linx.xmedia import Rendered  # noqa: E402
 
 CDN = "https://scontent-sea5-1.cdninstagram.com/v/t51/"
 

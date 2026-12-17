@@ -5,14 +5,14 @@ The unit tests never touch the network, so they can't notice a fixer site dying 
 yt-dlp. This asks each fixer for a known post the way Discord's preview bot does, and has yt-dlp read a
 known post and reel. Run it on a schedule inside the running container:
 
-    docker exec linx python healthcheck.py            # DMs the app owner on failure
-    docker exec linx python healthcheck.py --no-alert # just print
+    docker exec linx python -m linx.healthcheck            # DMs the app owner on failure
+    docker exec linx python -m linx.healthcheck --no-alert # just print
 
 When the check can't run at all (the container is down, the check hangs, or its DM fails), nothing in
 the container can say so. So the systemd service that runs it has an OnFailure= handler that runs this
 file on the host instead, with Linx's .env, to DM the owner what went wrong:
 
-    python3 healthcheck.py --failed-run               # DMs the app owner that the check couldn't finish
+    python3 -m linx.healthcheck --failed-run               # from the repo root; DMs the owner that the check couldn't finish
 
 Exit codes: 0 all checks passed, 2 a check failed (and the owner was DMed), anything else the check
 couldn't finish.
@@ -28,7 +28,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
-from cleaner import DEFAULT_INSTAGRAM_FIX_HOST, clean_url
+from .cleaner import DEFAULT_INSTAGRAM_FIX_HOST, clean_url
 
 DISCORD_UA = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
 DISCORD_API = "https://discord.com/api/v10"
@@ -90,14 +90,14 @@ def check(name: str, sample: str, fixed: str) -> str | None:
     except (urllib.error.URLError, TimeoutError, OSError):
         original_ok = True  # can't tell; blame the fixer, which is the usual culprit
     if not original_ok:
-        return f"{name}: the sample post {sample} seems gone. Swap in another one in healthcheck.py."
+        return f"{name}: the sample post {sample} seems gone. Swap in another one in linx/healthcheck.py."
     return f"{name}: {fixed} gives Discord no preview ({describe(page)}). The fixer site may be down."
 
 
 def check_instagram_reader(sample: str, video: bool) -> str | None:
     """Return a problem description, or None when yt-dlp reads `sample` with its photos (or, with
     video, a whole MP4 Linx can upload)."""
-    import igmedia  # only here: the fixer checks don't need yt-dlp
+    from . import igmedia  # only here: the fixer checks don't need yt-dlp
 
     if igmedia.yt_dlp is None:
         return "Instagram embeds: yt-dlp isn't installed, so Linx posts the fixer link. Rebuild the image."
@@ -112,7 +112,7 @@ def check_instagram_reader(sample: str, video: bool) -> str | None:
         except (urllib.error.URLError, TimeoutError, OSError):
             sample_ok = True  # can't tell; blame yt-dlp
         if not sample_ok:
-            return f"Instagram embeds: the sample post {sample} seems gone. Swap in another one in healthcheck.py."
+            return f"Instagram embeds: the sample post {sample} seems gone. Swap in another one in linx/healthcheck.py."
         return (f"Instagram embeds: yt-dlp {version} can't read {sample} ({reason}). Instagram may be "
                 f"blocking Linx, or yt-dlp needs an update: rebuild the image to get the latest one.")
     if post is None or not post.items or (video and not post.items[0].videos):

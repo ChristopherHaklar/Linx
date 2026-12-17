@@ -1,7 +1,7 @@
 import unittest
 
-from cleaner import clean_url, find_cleanable_links, find_cleanable_links_async
-from shortlinks import is_real_destination, short_link_target
+from linx.cleaner import clean_url, find_cleanable_links, find_cleanable_links_async
+from linx.shortlinks import is_real_destination, short_link_target
 
 
 class CleanUrlTests(unittest.TestCase):

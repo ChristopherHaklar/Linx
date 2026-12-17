@@ -1,0 +1,10 @@
+[Unit]
+Description=Linx: daily health check
+
+[Timer]
+# Host-local time (America/Los_Angeles).
+OnCalendar=*-*-* 09:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from notify import (
+from linx.notify import (
     NotifySettings, Reaction, ReactionBundler, SettingsStore,
     format_reactions, format_reply, format_settings,
 )

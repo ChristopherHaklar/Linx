@@ -10,7 +10,7 @@ import discord
 _tmp = tempfile.TemporaryDirectory()
 os.environ["LINX_DATA_DIR"] = _tmp.name
 
-from bot import LinxBot  # noqa: E402
+from linx.bot import LinxBot  # noqa: E402
 
 LINX_ID, POSTER_ID, CLEANER_ID = 1, 2, 3
 

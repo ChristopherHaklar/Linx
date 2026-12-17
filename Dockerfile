@@ -15,7 +15,7 @@ RUN pip install -r requirements.txt
 ADD https://pypi.org/pypi/yt-dlp/json /tmp/yt-dlp-release.json
 RUN pip install --upgrade yt-dlp
 
-COPY cleaner.py shortlinks.py notify.py server_settings.py xmedia.py igmedia.py bot.py healthcheck.py ./
+COPY linx/ ./linx/
 
 RUN useradd --system --no-create-home linx && mkdir /data && chown linx /data
 USER linx
@@ -25,4 +25,4 @@ ENV LINX_DATA_DIR=/data
 VOLUME /data
 
 # DISCORD_TOKEN, FIX_X_LINKS and SUPPRESS_ORIGINAL_EMBEDS come from the environment.
-CMD ["python", "bot.py"]
+CMD ["python", "-m", "linx"]

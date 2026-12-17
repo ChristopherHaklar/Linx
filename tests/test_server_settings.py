@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from server_settings import ServerSettings, ServerSettingsStore, format_server_settings
+from linx.server_settings import ServerSettings, ServerSettingsStore, format_server_settings
 
 
 class ServerSettingsStoreTests(unittest.TestCase):
