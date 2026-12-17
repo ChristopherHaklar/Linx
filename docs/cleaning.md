@@ -30,7 +30,7 @@ Linx does **not** remove `ref` from every link, because some sites use it for re
 | LinkedIn | `trk`, `trkInfo`, `trackingId`, `lipi`, `rcm`, `refId`, `eBP`, `otpToken`, `original_referer`, `licu`, `originalSubdomain`, `midToken`, `midSig` |
 | Pinterest | `invite_code`, `sender`, `sfo` |
 | Bing | `cvid`, `form` |
-| Google search | `ei`, `ved`, `oq`, `gs_lp`, `gs_lcrp`, `sca_esv`, `sxsrf`, `sclient`, `client`, `source`, `rlz`, `cd`, `cad`, `rct`, `hs`, `num` and other parameters that only the search page uses. Linx keeps `q`, `tbm`, `udm`, `tbs`, `start` and `hl`. |
+| Google search | `ei`, `ved`, `oq`, `gs_lp`, `gs_lcrp`, `sca_esv`, `sxsrf`, `sclient`, `client`, `source`, `rlz`, `cd`, `cad`, `rct`, `hs`, `num` and other parameters that only the search page uses. Also the share tracking on search panels (`kgs`, `shndl`, `shem`) and Maps places (`entry`, `g_ep`, `g_st`, `skid`). Linx keeps `q`, `tbm`, `udm`, `tbs`, `start` and `hl`. |
 | Amazon | `tag`, `ref`, `ref_`, `psc`, `th`, `linkCode`, `linkId`, `creative`, `creativeASIN`, `camp`, `ascsubtag`, `keywords`, `qid`, `sr`, `crid`, `sprefix`, `dib`, `dib_tag`, `content-id`, `_encoding`, `pd_rd_*`, `pf_rd_*`, `social_share`, `starsleft`, `ie`, `rsd`, `edk`, `AssociateTag`, `maas`, `aa_campaignid`, `aa_adgroupid`, `aa_creativeid`, `btn_type`, `btn_ref`, `gaOptInStatus`, `channelId`. Product links keep only `smid` (the seller). Linx removes all other parameters from them. |
 | AliExpress / Temu | `spm`, `scm`, `pvid`, `algo_pvid`, `algo_exp_id`, `aff_*`, `terminal_id`, `sk`, `btsid`, `ws_ab_test`, `pdp_npi`, `curPageLogUid`, `_t`, `_x_ads_channel`, `_x_sessn_id`, `refer_page_name`, `refer_page_id`, `srcSp`, `top_gallery_url` |
 | eBay | `_trkparms`, `_trksid`, `mkcid`, `mkrid`, `mkevt`, `campid`, `customid`, `toolid`, `siteid`, `amdata`, `norover`, `ssspo`, `sssrc`, `ssuid`, `widget_ver` |
@@ -52,13 +52,13 @@ X and Instagram links have their own page: [X and Instagram embeds](embeds.md).
   - Linx ignores links in `code` and in code blocks.
 - **Tracking after the `#`:** Linx removes tracking such as `#utm_source=...`. Linx does not change page anchors, app routes (`#/inbox`) or text highlights (`#:~:text=`).
 - **Redirect wrappers:** Linx replaces each wrapper with the real destination. This also works for nested and double-encoded wrappers:
-  - Google `google.com/url?q=` and AMP pages (`google.com/amp/s/...`)
+  - Google `google.com/url?q=`, AMP pages (`google.com/amp/s/...`) and the AMP cache (`*.cdn.ampproject.org/c/s/...`)
   - YouTube `/redirect` (links in video descriptions)
   - Facebook `l.facebook.com`, `lm.facebook.com`, `l.messenger.com`, `l.instagram.com`
   - Outlook Safe Links, Steam's link filter, `out.reddit.com`, Tumblr `t.umblr.com`, Medium `/r/`, LinkedIn `/redir/redirect`, XING, Slack, VK, Pocket, DeviantArt, `href.li` and Amazon `/gp/redirect.html`
 - **Short links:** Linx expands short links, then cleans them. Linx reads only the redirect from the shortener. It never loads the destination page. If a short code is dead and goes to a homepage, Linx does not change the link. To disable this, set `EXPAND_SHORT_LINKS=false`.
-  - Site shorteners: `amzn.to`, `a.co`, `amzn.eu`, `amzn.asia`, `link.amazon`, `amzlinks.in`, `vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/...`, Reddit `/r/<sub>/s/...`, `spotify.link`, `spoti.fi`, `pin.it`, `apple.co`, `fb.me`
-  - General shorteners: `bit.ly`, `j.mp`, `t.co`, `tinyurl.com`, `ow.ly`, `buff.ly`, `rb.gy`, `cutt.ly`, `is.gd`, `v.gd`, `rebrand.ly`, `tiny.cc`, `shorturl.at`, `s.id`, `dlvr.it`, `trib.al`, `bl.ink`, `smarturl.it`. For these, Linx always replies to show the real destination.
+  - Site shorteners: `amzn.to`, `a.co`, `amzn.eu`, `amzn.asia`, `link.amazon`, `amzlinks.in`, `vm.tiktok.com`, `vt.tiktok.com`, `tiktok.com/t/...`, Reddit `/r/<sub>/s/...`, `spotify.link`, `spoti.fi`, `pin.it`, `apple.co`, `fb.me`, Google Maps `maps.app.goo.gl`, Google `g.co`
+  - General shorteners: `bit.ly`, `j.mp`, `t.co`, `tinyurl.com`, `ow.ly`, `buff.ly`, `rb.gy`, `cutt.ly`, `is.gd`, `v.gd`, `rebrand.ly`, `tiny.cc`, `shorturl.at`, `s.id`, `dlvr.it`, `trib.al`, `bl.ink`, `smarturl.it`, `goo.gl`, and `share.google` and `search.app` (links shared from the Google app). For these, Linx always replies to show the real destination.
 
 ## Customizing
 

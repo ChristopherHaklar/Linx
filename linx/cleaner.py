@@ -110,7 +110,10 @@ SITE_RULES: list[tuple[re.Pattern, set[str]]] = [(host, {p.lower() for p in para
     (GOOGLE_HOST, {"ei", "ved", "uact", "oq", "gs_lp", "gs_lcrp", "gs_lcp", "gs_l", "gs_ssp", "sclient", "sxsrf",
                    "sca_esv", "sca_upv", "source", "sourceid", "ie", "oe", "rlz", "bih", "biw", "dpr", "iflsig",
                    "aqs", "client", "sa", "usg", "cshid", "fbs", "prmd", "lei", "mstk", "csui", "zx", "no_sw_cr",
-                   "cd", "cad", "rct", "hs", "num"}),
+                   "cd", "cad", "rct", "hs", "num",
+                   # Share tracking: search panels shared with g.co/kgs/, places shared with maps.app.goo.gl.
+                   "kgs", "shndl", "shem", "entry", "g_ep", "g_st", "skid", "shorturl"}),
+    (_host(rf"maps\.google\.{TLD}", subdomains=False), {"entry", "g_ep", "g_st", "skid", "shorturl"}),
 ]]
 
 # Link wrappers that hide the real destination: (host, path or None, query keys).
@@ -135,6 +138,9 @@ UNWRAPPERS: list[tuple[re.Pattern, re.Pattern | None, tuple[str, ...]]] = [
     (AMAZON_HOST, re.compile(r"/gp/redirect\.html"), ("location",)),
 ]
 GOOGLE_AMP_PATH = re.compile(r"/amp/(?:s/)?(.+)")
+# Google's AMP cache: example-com.cdn.ampproject.org/c/s/example.com/page (c = page, s/ = https).
+AMP_CACHE_HOST = re.compile(r"[a-z0-9-]+\.cdn\.ampproject\.org")
+AMP_CACHE_PATH = re.compile(r"/[a-z]/(s/)?([^/]+\..+)")
 
 # Product pages reduced to their ID: Amazon /dp/<ASIN>, Best Buy /site/<sku>.p, Walmart /ip/<id>,
 # Etsy /listing/<id>/<name> (with an optional country prefix like /uk).
@@ -204,6 +210,10 @@ def _unwrap_once(url: str) -> str | None:
     if amp and GOOGLE_HOST.fullmatch(host):
         target = unquote(amp.group(1))
         return target if target.lower().startswith(("http://", "https://")) else "https://" + target
+    cached = AMP_CACHE_PATH.fullmatch(parts.path)
+    if cached and AMP_CACHE_HOST.fullmatch(host):
+        target = ("https://" if cached.group(1) else "http://") + cached.group(2)
+        return target + (f"?{parts.query}" if parts.query else "")
     for host_re, path_re, keys in UNWRAPPERS:
         if not host_re.fullmatch(host) or (path_re and not path_re.fullmatch(parts.path)):
             continue

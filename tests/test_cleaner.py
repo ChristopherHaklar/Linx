@@ -1,7 +1,7 @@
 import unittest
 
 from linx.cleaner import clean_url, find_cleanable_links, find_cleanable_links_async
-from linx.shortlinks import is_real_destination, short_link_target
+from linx.shortlinks import ShortLinkExpander, is_real_destination, short_link_target
 
 
 class CleanUrlTests(unittest.TestCase):
@@ -357,6 +357,22 @@ class ExpandedRuleTests(unittest.TestCase):
         self.assertCleans("https://www.google.com/amp/s/www.example.com/news/story.amp",
                           "https://www.example.com/news/story.amp")
 
+    def test_google_share_tracking(self):
+        self.assertCleans("https://www.google.com/search?kgmid=/m/0dl567&hl=en-US&q=Taylor+Swift&shndl=30"
+                          "&shem=lcuae,uaasie&source=sh/x/kp/osrp/m5/1&kgs=8f0bdfc1d0e2a3b4",
+                          "https://www.google.com/search?kgmid=/m/0dl567&hl=en-US&q=Taylor+Swift")
+        self.assertCleans("https://www.google.com/maps/place/Fenway+Park/@42.3467,-71.0972,17z?entry=tts"
+                          "&g_ep=EgoyMDI2MTIxNA&skid=1a2b3c",
+                          "https://www.google.com/maps/place/Fenway+Park/@42.3467,-71.0972,17z")
+        self.assertCleans("https://maps.google.com/?q=Fenway+Park&entry=gps&g_st=ic",
+                          "https://maps.google.com/?q=Fenway+Park")
+
+    def test_amp_cache(self):
+        self.assertCleans("https://www-nhpr-org.cdn.ampproject.org/c/s/www.nhpr.org/news/story?utm_source=x&id=7",
+                          "https://www.nhpr.org/news/story?id=7")
+        self.assertCleans("https://example-com.cdn.ampproject.org/v/example.com/a.html",
+                          "http://example.com/a.html")
+
     def test_tracking_in_fragment(self):
         self.assertCleans("https://example.com/page#utm_source=news&utm_medium=email",
                           "https://example.com/page")
@@ -438,12 +454,14 @@ class ShortLinkRuleTests(unittest.TestCase):
                     "https://www.tiktok.com/t/ZTRabc123/", "https://www.reddit.com/r/pics/s/abc123XYZ",
                     "https://spotify.link/abc", "https://pin.it/abc", "https://bit.ly/3xyz",
                     "https://t.co/abc", "https://tinyurl.com/abc", "https://spoti.fi/abc",
-                    "https://link.amazon/B08Z1e0IB", "https://amzlinks.in/B08Z1e0IB"]:
+                    "https://link.amazon/B08Z1e0IB", "https://amzlinks.in/B08Z1e0IB",
+                    "https://share.google/5RHJ42tB9soNBRkOM", "https://www.google.com/share.google?q=5RHJ42tB9soNBRkOM",
+                    "https://search.app/abc", "https://maps.app.goo.gl/abc", "https://g.co/kgs/abc", "https://goo.gl/abc"]:
             self.assertIsNotNone(short_link_target(url), url)
 
     def test_regular_links_not_requested(self):
         for url in ["https://www.tiktok.com/@user/video/1", "https://www.reddit.com/r/pics/comments/abc/x/",
-                    "https://example.com/t/abc", "https://notamzn.to/x"]:
+                    "https://example.com/t/abc", "https://notamzn.to/x", "https://www.google.com/search?q=x"]:
             self.assertIsNone(short_link_target(url), url)
 
     def test_dead_codes_rejected(self):
@@ -458,6 +476,59 @@ class ShortLinkRuleTests(unittest.TestCase):
         reddit = short_link_target("https://www.reddit.com/r/pics/s/abc")
         self.assertFalse(is_real_destination("https://www.reddit.com/r/pics/", reddit))
         self.assertTrue(is_real_destination("https://www.reddit.com/r/pics/comments/1abc/title/", reddit))
+
+
+
+class FakeResponse:
+    def __init__(self, status, location=None):
+        self.status, self.headers = status, ({"Location": location} if location else {})
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+
+class FakeSession:
+    def __init__(self, redirects):
+        self.redirects, self.requested = redirects, []
+
+    def get(self, url, allow_redirects=False):
+        self.requested.append(url)
+        return FakeResponse(*self.redirects.get(url, (200,)))
+
+
+class ExpanderTests(unittest.IsolatedAsyncioTestCase):
+    async def expand(self, url, redirects):
+        expander = ShortLinkExpander()
+        expander._session = FakeSession(redirects)
+        return await expander(url), expander._session.requested
+
+    async def test_share_google_follows_google_hop(self):
+        article = "https://www.nhpr.org/nh-news/2026-12-16/missing-pilot"
+        result, requested = await self.expand("https://share.google/5RHJ42tB9soNBRkOM", {
+            "https://share.google/5RHJ42tB9soNBRkOM": (302, "https://www.google.com/share.google?q=5RHJ42tB9soNBRkOM"),
+            "https://www.google.com/share.google?q=5RHJ42tB9soNBRkOM": (301, article),
+        })
+        self.assertEqual(result, article)
+        self.assertNotIn(article, requested)  # the article itself is never loaded
+
+    async def test_maps_link_must_stay_on_google(self):
+        url = "https://maps.app.goo.gl/abc"
+        place = "https://www.google.com/maps/place/Fenway+Park/@42.3,-71.1,17z?entry=tts"
+        result, _ = await self.expand(url, {url: (302, place)})
+        self.assertEqual(result, place)
+        result, _ = await self.expand(url, {url: (302, "https://evil.example/maps/place/x")})
+        self.assertEqual(result, url)
+
+    async def test_dead_share_google_code_unchanged(self):
+        url = "https://share.google/deadcode"
+        result, _ = await self.expand(url, {
+            url: (302, "https://www.google.com/share.google?q=deadcode"),
+            "https://www.google.com/share.google?q=deadcode": (301, "https://share.google/error"),
+        })
+        self.assertEqual(result, url)
 
 
 if __name__ == "__main__":

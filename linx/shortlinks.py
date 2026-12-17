@@ -11,6 +11,7 @@ log = logging.getLogger("linx.shortlinks")
 AMAZON_HOST = r"(?:www\.|smile\.)?amazon\.[a-z.]+"
 TIKTOK_HOST = r"(?:www\.|m\.)?tiktok\.com"
 ANY_HOST = r"[a-z0-9.-]+\.[a-z]{2,}"
+GOOGLE_ANY_HOST = r"(?:[a-z0-9-]+\.)*google\.[a-z.]+"
 
 # Shortener host -> pattern the final host must match. Only these hosts are ever requested.
 SHORTENERS = {
@@ -27,17 +28,22 @@ SHORTENERS = {
     "pin.it": r"(?:[a-z]{2}\.|www\.)?pinterest\.[a-z.]+",
     "apple.co": r"(?:[a-z0-9-]+\.)*apple\.com",
     "fb.me": r"(?:[a-z0-9-]+\.)*facebook\.com",
+    "maps.app.goo.gl": GOOGLE_ANY_HOST,  # Google Maps share button
+    "g.co": GOOGLE_ANY_HOST,  # Google's own pages, like g.co/kgs/ search panel shares
     # General-purpose shorteners can point anywhere. Dead codes land on the shortener's own
     # homepage, which is_real_destination rejects because the path is empty.
     **{host: ANY_HOST for host in (
         "bit.ly", "j.mp", "t.co", "tinyurl.com", "ow.ly", "buff.ly", "rb.gy", "cutt.ly", "is.gd", "v.gd",
         "rebrand.ly", "tiny.cc", "shorturl.at", "s.id", "dlvr.it", "trib.al", "bl.ink", "smarturl.it",
+        "share.google", "search.app",  # links shared from the Google app; share.google bounces through google.com
+        "goo.gl",  # closed to new links in 2019; links still in use keep working
     )},
 }
 # Short links that live on the main site, recognized by path.
 PATH_SHORTENERS = {
     "tiktok.com": (re.compile(r"/t/[A-Za-z0-9]+/?"), TIKTOK_HOST),
     "reddit.com": (re.compile(r"/r/[^/]+/s/[A-Za-z0-9]+/?"), r"(?:www\.|old\.|new\.)?reddit\.com"),
+    "google.com": (re.compile(r"/share\.google"), ANY_HOST),
 }
 # Pinterest bounces through its API host before reaching the pin.
 PASSTHROUGH_HOSTS = {"api.pinterest.com"}
@@ -112,6 +118,7 @@ class ShortLinkExpander:
         except (aiohttp.ClientError, TimeoutError) as exc:
             log.info("Could not expand %s: %s", url, exc)
             return url
-        if current != url and is_real_destination(current, host_pattern):
+        # A link that still points at a shortener didn't expand: dead share.google codes end on share.google/error.
+        if current != url and short_link_target(current) is None and is_real_destination(current, host_pattern):
             return current
         return url
