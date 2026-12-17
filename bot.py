@@ -3,6 +3,7 @@ import logging
 import os
 from collections import OrderedDict
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import discord
 from discord import app_commands
@@ -15,6 +16,7 @@ from notify import (
 )
 from server_settings import ServerSettings, ServerSettingsStore, format_server_settings
 from shortlinks import ShortLinkExpander, short_link_target
+from xmedia import MAX_EMBEDS, MAX_FILES, XMedia, post_id
 
 HERE = Path(__file__).parent
 ENV_FILE = HERE / ".env"
@@ -29,6 +31,9 @@ FIX_INSTAGRAM = os.environ.get("FIX_INSTAGRAM_LINKS", "true").lower() == "true"
 INSTAGRAM_FIX_HOST = os.environ.get("INSTAGRAM_FIX_HOST", "").strip() or DEFAULT_INSTAGRAM_FIX_HOST
 SUPPRESS_ORIGINAL_EMBEDS = os.environ.get("SUPPRESS_ORIGINAL_EMBEDS", "true").lower() == "true"
 EXPAND_SHORT_LINKS = os.environ.get("EXPAND_SHORT_LINKS", "true").lower() == "true"
+# Post X links as Linx's own embed from the FxEmbed API, with GIFs and videos uploaded. Falls back to fixvx.
+X_API_EMBEDS = os.environ.get("X_API_EMBEDS", "true").lower() == "true"
+DM_UPLOAD_LIMIT = 10 * 1024 * 1024
 DATA_DIR = Path(os.environ.get("LINX_DATA_DIR", HERE / "data"))
 # The environment sets each server's defaults; /server settings overrides them per server.
 DEFAULT_SERVER_SETTINGS = ServerSettings(
@@ -47,6 +52,7 @@ class LinxBot(discord.Client):
         super().__init__(intents=intents)
         self.tree = app_commands.CommandTree(self)
         self.expander = ShortLinkExpander() if EXPAND_SHORT_LINKS else None
+        self.xmedia = XMedia() if X_API_EMBEDS else None
         self.settings = SettingsStore(DATA_DIR / "linx.db")
         self.server_settings = ServerSettingsStore(DATA_DIR / "linx.db", DEFAULT_SERVER_SETTINGS)
         self.bundler = ReactionBundler(self.send_reaction_bundle)
@@ -59,6 +65,8 @@ class LinxBot(discord.Client):
     async def close(self) -> None:
         if self.expander:
             await self.expander.close()
+        if self.xmedia:
+            await self.xmedia.close()
         self.bundler.cancel_all()
         self.settings.close()
         self.server_settings.close()
@@ -146,6 +154,7 @@ async def on_ready() -> None:
         send_messages=True,
         read_message_history=True,
         embed_links=True,
+        attach_files=True,
         manage_messages=True,
         add_reactions=True,
     )
@@ -161,6 +170,23 @@ async def on_ready() -> None:
         f"To add it to your own account (use /clean anywhere), open this one:\n{user_install}\n",
         flush=True,
     )
+
+
+def where(channel, guild) -> str:
+    """Server and channel names for the log."""
+    if guild is None:
+        return "a DM"
+    name = getattr(channel, "name", None)
+    return f"{guild.name} #{name}" if name else f"{guild.name} <#{getattr(channel, 'id', '?')}>"
+
+
+def describe_link(link: str) -> str:
+    """A link for the log: the X post ID or the site, not the whole link."""
+    id_ = post_id(link)
+    if id_:
+        return f"fixvx link for post {id_}"
+    host = urlsplit(link.strip("|<>")).hostname or "?"
+    return f"{host} link"
 
 
 async def add_delete_reaction(message: discord.Message) -> None:
@@ -185,7 +211,7 @@ async def on_message(message: discord.Message) -> None:
     if not links:
         return
 
-    reply = await message.reply("\n".join(links), mention_author=False)
+    reply = await reply_with_links(client, message, links, settings)
     client.remember_owner(reply.id, message.author.id)
     if settings.delete_reaction and message.guild is not None:
         await add_delete_reaction(reply)
@@ -195,7 +221,59 @@ async def on_message(message: discord.Message) -> None:
         try:
             await message.edit(suppress=True)
         except discord.Forbidden:
-            pass
+            log.info("No Manage Messages permission in %s, so the original embed stays", where(message.channel, message.guild))
+
+
+async def reply_with_links(bot: LinxBot, message: discord.Message, links: list[str], settings: ServerSettings) -> discord.Message:
+    """Reply with the cleaned links. X post links become Linx's own embed with uploaded media when the
+    FxEmbed API has the post, plus the clean x.com link in <...> so Discord doesn't add its own preview.
+    Any link it can't show stays a link (fixvx for X)."""
+    place = where(message.channel, message.guild)
+    if bot.xmedia is None or not settings.fix_x_links or not any(post_id(link) for link in links):
+        return await plain_reply(message, links, place)
+    if message.guild is not None:
+        allowed = message.channel.permissions_for(message.guild.me)
+        missing = [name for name, ok in (("Embed Links", allowed.embed_links), ("Attach Files", allowed.attach_files)) if not ok]
+        if missing:
+            log.info("No %s permission in %s, posting fixvx instead of Linx's X embed", " or ".join(missing), place)
+            return await plain_reply(message, links, place)
+
+    budget = message.guild.filesize_limit if message.guild is not None else DM_UPLOAD_LIMIT
+    lines, embeds, files, size, done = [], [], [], 0, []
+    # With one X post, the reply also shows the posts it quotes and replies to. With several, there's no
+    # room for that within Discord's 10 cards, so each just shows its quote inside its card.
+    context = sum(1 for link in links if post_id(link)) == 1
+    async with message.channel.typing():
+        for link in links:
+            rendered = None
+            if post_id(link):
+                rendered = await bot.xmedia.render(link, budget - size, MAX_EMBEDS - len(embeds), MAX_FILES - len(files), context)
+            if rendered is None:
+                lines.append(link)
+                done.append(describe_link(link))
+            else:
+                lines.append(f"<{rendered.link}>")
+                embeds += rendered.embeds
+                files += rendered.files
+                size += rendered.size
+                done.append(f"X embed for post {post_id(link)} ({rendered.kind})")
+                if rendered.more:
+                    lines.append(f"-# More context on X: <https://x.com/i/status/{rendered.more}>")
+    if not embeds:
+        return await plain_reply(message, links, place)
+    try:
+        reply = await message.reply("\n".join(lines), embeds=embeds, files=files, mention_author=False)
+    except discord.HTTPException as exc:  # e.g. upload too large after all
+        log.info("Could not post X embeds in %s, posting links instead: %s", place, exc)
+        return await plain_reply(message, links, place)
+    log.info("Replied to %s in %s: %s", message.id, place, "; ".join(done))
+    return reply
+
+
+async def plain_reply(message: discord.Message, links: list[str], place: str) -> discord.Message:
+    reply = await message.reply("\n".join(links), mention_author=False)
+    log.info("Replied to %s in %s: %s", message.id, place, "; ".join(describe_link(link) for link in links))
+    return reply
 
 
 async def relay_reply(message: discord.Message) -> None:
@@ -233,6 +311,10 @@ async def on_raw_reaction_add(payload: discord.RawReactionActionEvent) -> None:
         if payload.user_id == owner or can_manage_messages(payload):
             try:
                 await client.delete_post(payload.channel_id, payload.message_id)
+                who = payload.member.display_name if payload.member else payload.user_id
+                log.info("Deleted reply %s in %s on %s from %s (%s)", payload.message_id,
+                         where(client.get_channel(payload.channel_id), client.get_guild(payload.guild_id)),
+                         DELETE_EMOJI, who, "poster" if payload.user_id == owner else "moderator")
             except discord.HTTPException as exc:
                 log.info("Could not delete %s: %s", payload.message_id, exc)
             return
@@ -275,6 +357,11 @@ async def post_cleaned(interaction: discord.Interaction, text: str, nothing_to_c
             return
         await interaction.response.send_message("\n".join(links))
         post = await interaction.original_response()
+
+    log.info("Posted a %s result in %s for %s: %s",
+             "Clean links" if interaction.command and interaction.command.name == "Clean links" else "/clean",
+             where(interaction.channel, interaction.guild) if interaction.guild else "a DM or a server Linx isn't in",
+             interaction.user, "; ".join(describe_link(link) for link in links))
 
     # Reactions only reach Linx in servers it's a member of.
     if settings.delete_reaction and interaction.guild_id and client.get_guild(interaction.guild_id):
