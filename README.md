@@ -10,8 +10,8 @@ When a message has a link that Linx can clean, Linx replies with the clean versi
 
 - **Removes tracking** from links on about 20 sites, plus about 150 tracking parameters on all sites. Linx keeps parameters that it does not know. → [What Linx cleans](docs/cleaning.md)
 - **Opens redirect wrappers and short links**, such as `google.com/url?q=` and `bit.ly`, and shows the real destination.
-- **Makes its own X and Instagram embeds**, with the photos and videos uploaded. For X, the embed also shows the posts that the linked post quotes or replies to. → [X and Instagram embeds](docs/embeds.md)
-- **Server settings, a ❌ delete reaction and DM notifications** for replies and reactions to the links that Linx posts. → [Using Linx](docs/usage.md)
+- **Makes its own X and Instagram embeds**, with each post's photos and videos. For X, the embed also shows the post that the linked post quotes, and a 🧵 reaction unrolls the whole conversation. → [X and Instagram embeds](docs/embeds.md)
+- **Server settings, a ❌ delete reaction, a 🧵 unroll reaction and DM notifications** for replies and reactions to the links that Linx posts. → [Using Linx](docs/usage.md)
 
 ## Quick start
 

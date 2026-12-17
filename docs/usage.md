@@ -27,13 +27,19 @@ When one of them clicks ❌, Linx deletes its post. Linx also restores the embed
 
 Linx needs the **Add Reactions** permission for this. Servers that added Linx before this release must give Linx this permission. Or they can invite Linx again with the new invite link.
 
+## Unrolling an X conversation
+
+When an X post is part of a longer conversation (it replies to a post, or the post it quotes quotes or replies to another), Linx adds a 🧵 reaction to its reply. Anyone can click it. Linx then edits its reply to show the whole conversation, oldest post first, with the linked post last. Then Linx removes the 🧵, so each reply unrolls only once. See [X and Instagram embeds](embeds.md#x--twitter).
+
+The 🧵 also works in DMs with Linx. To remove the 🧵 of the person who clicked it, Linx needs the **Manage Messages** permission. In DMs, only Linx's own 🧵 goes away.
+
 ## Using Linx where it is not installed
 
 When Linx is on your account ([Setup](setup.md) step 5), `/clean` and **Clean links** work in all servers and in DMs. Linx is not a member of those servers, so Linx cannot do these things there:
 
 - clean links automatically
 - hide embeds
-- add the ❌ reaction
+- add the ❌ and 🧵 reactions
 - send notifications
 
 Some servers do not let outside apps post public messages. In those servers, Linx sends a private reply that only you can see.

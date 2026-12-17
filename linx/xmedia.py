@@ -48,7 +48,16 @@ GIF_MAX_WIDTH = 480
 GIF_TIMEOUT = 30  # seconds for ffmpeg
 FFMPEG = shutil.which("ffmpeg")
 QUOTE_TEXT_LIMIT = 1000
-MAX_PARENTS = 3  # replies shown above each post, nearest first, so one long thread can't fill the reply
+# A reply with one X post is laid out with Discord's components, one box per post in time order, so each
+# video sits in its own post's box. These are Discord's limits for such a message.
+MAX_COMPONENTS = 40  # counting nested ones
+MAX_TEXT = 4000  # characters of text across the message
+MAX_GALLERY = 10  # items in one media gallery
+MAX_CONTEXT = 12  # posts of context Linx fetches at most
+LINKED_TEXT_LIMIT = 1500
+CONTEXT_TEXT_LIMITS = (500, 280, 140)  # shorter context text, to make room for more posts
+STREAM_MAX_SIDE = 1280  # videos stream from X: the best size up to 720p, so they start fast
+RESOLUTION_RE = re.compile(r"/(\d{2,5})x(\d{2,5})/")
 # The @mentions X hides at the start of a reply.
 LEADING_MENTIONS_RE = re.compile(r"^(?:@\w{1,15}\s+)+")
 LANGUAGES = {
@@ -130,7 +139,6 @@ class Rendered:
     files: list[discord.File]
     size: int  # bytes uploaded
     kind: str = "text"  # what Linx shows, for the log: "GIF 475 KB", "2 photos" ...
-    more: str | None = None  # the first post of context left out, when there's more than fits
 
 
 def human_size(n: int) -> str:
@@ -302,34 +310,108 @@ def gallery(post: Post, embed: discord.Embed) -> list[discord.Embed]:
     return embeds
 
 
-def context_photos(post: Post, media_shown: bool = False) -> list[str]:
-    """The photos a context card shows: up to 4, none when the post is sensitive or the reply already shows them."""
-    return [] if post.sensitive or media_shown else post.photos[:MAX_PHOTOS]
+@dataclass
+class Thread:
+    """A reply laid out as boxes: the posts the linked one quotes and replies to, oldest first, then the
+    linked post, highlighted."""
+    link: str  # the post's clean x.com link
+    view: discord.ui.LayoutView
+    files: list[discord.File]
+    size: int  # bytes uploaded
+    kind: str  # what Linx shows, for the log
+    more: bool = False  # there's more of the conversation than shown: offer to unroll it
 
 
-def context_cards(post: Post, media_shown: bool = False) -> list[discord.Embed]:
-    """A grey card for a post above the linked one: its text, with all its photos (up to 4, as a gallery)
-    or its video's thumbnail. With media_shown its media is already in the reply (the linked post shows
-    it), so the card leaves it out."""
-    photos = context_photos(post, media_shown)
-    extra = []
-    if post.videos and not media_shown:
-        extra.append(f"[▶ {'GIF' if post.videos[0].gif else 'Video'} on X]({post.url})")
-    if len(post.photos) > len(photos) and photos:
-        left = len(post.photos) - len(photos)
-        extra.append(f"[+{left} more photo{'s' if left > 1 else ''} on X]({post.url})")
-    tail = "\n\n" + "  ".join(extra) if extra else ""
-    embed = base_embed(post, cut(post.text, DESCRIPTION_LIMIT - len(tail)) + tail, quoting=True, color=CONTEXT_COLOR)
-    embeds = [embed]
-    for i, photo in enumerate(photos):
-        # Embeds that share the post's URL show as one gallery, like the linked post's photos.
-        target = embed if i == 0 else discord.Embed(url=post.url, color=CONTEXT_COLOR)
-        target.set_image(url=photo)
-        if i:
-            embeds.append(target)
-    if not photos and post.videos and not post.sensitive and not media_shown and post.videos[0].thumbnail:
-        embed.set_image(url=post.videos[0].thumbnail)
-    return embeds
+def stream_url(video: Video) -> str:
+    """The MP4 Discord streams from X: the best size up to STREAM_MAX_SIDE, else the smallest."""
+    sized = [(url, RESOLUTION_RE.search(url)) for url in video.urls]
+    fitting = [url for url, m in sized if m and max(int(m[1]), int(m[2])) <= STREAM_MAX_SIDE]
+    if fitting:
+        return fitting[0]
+    return video.urls[-1] if any(m for _, m in sized) else video.urls[0]
+
+
+def relation_text(post: Post, shown: set[str]) -> str:
+    """"Replying to @a · Quoting @b", as a link where that post has no box of its own."""
+    parts = []
+    for verb, id_, handle in (("Replying to", post.reply_to_id, post.reply_to_handle),
+                              ("Quoting", post.quote_id, post.quote.author_handle if post.quote is not None else None)):
+        if id_:
+            handle = handle or "i"
+            parts.append(f"{verb} @{handle}" if id_ in shown else f"{verb} [@{handle}](https://x.com/{handle}/status/{id_})")
+    return "-# " + " · ".join(parts) if parts else ""
+
+
+def post_box(post: Post, *, linked: bool, shown: set[str], text_limit: int, avatar: bool,
+             items: list[discord.MediaGalleryItem], note: str | None = None) -> discord.ui.Container:
+    """One post's box: who wrote it and what it answers, its text, its photos and videos, then its counts,
+    time and link. The linked post's box has X's blue edge, the others grey."""
+    lines = [f"**{post.author_name}** @{post.author_handle}", relation_text(post, shown), cut(post.text, text_limit)]
+    if linked and post.quote is not None and post.quote_id not in shown:
+        lines.append(cut(quote_block(post.quote), text_limit))
+    text = discord.ui.TextDisplay("\n".join(line for line in lines if line))
+    top = discord.ui.Section(text, accessory=discord.ui.Thumbnail(post.avatar_url)) if avatar and post.avatar_url else text
+    box = discord.ui.Container(top, accent_colour=EMBED_COLOR if linked else CONTEXT_COLOR)
+    if items:
+        box.add_item(discord.ui.MediaGallery(*items[:MAX_GALLERY]))
+    footer = [footer_text(post)]
+    if post.created_timestamp:
+        footer.append(f"<t:{post.created_timestamp}:f>")
+    if note:
+        footer.append(note)
+    footer.append(f"[Open on X]({post.url})")
+    box.add_item(discord.ui.TextDisplay("-# " + "  •  ".join(footer)))
+    return box
+
+
+def gap_line(post: Post, found: dict[str, Post], shown: set[str]) -> str | None:
+    """A "⋯ 2 more posts on X" line for above `post`, when the post it replies to has no box."""
+    missing, next_id = 0, post.reply_to_id
+    while next_id and next_id not in shown:
+        if next_id not in found:  # not fetched: there may be more
+            return f"-# ⋯ [{'More posts' if not missing else f'{missing}+ more posts'} on X](https://x.com/i/status/{post.reply_to_id})"
+        missing += 1
+        next_id = found[next_id].reply_to_id
+    if not missing:
+        return None
+    return f"-# ⋯ [{missing} more post{'s' if missing > 1 else ''} on X](https://x.com/i/status/{post.reply_to_id})"
+
+
+def layout(post: Post, above: list[Post], found: dict[str, Post], media: dict[str, list[discord.MediaGalleryItem]],
+           notes: dict[str, str], context_limit: int, avatars: str, gaps: bool = True) -> discord.ui.LayoutView | None:
+    """The whole reply, or None if it's over Discord's limits. avatars: "all", "linked" or "none". With gaps,
+    a link marks where posts are left out."""
+    shown = {p.id for p in above} | {post.id}
+    view = discord.ui.LayoutView(timeout=None)
+    try:
+        view.add_item(discord.ui.TextDisplay(post.url))
+        for p in above + [post]:
+            linked = p is post
+            gap = gap_line(p, found, shown) if gaps else None
+            if gap:
+                view.add_item(discord.ui.TextDisplay(gap))
+            view.add_item(post_box(p, linked=linked, shown=shown, items=media.get(p.id, []), note=notes.get(p.id),
+                                   text_limit=LINKED_TEXT_LIMIT if linked else context_limit,
+                                   avatar=avatars == "all" or (avatars == "linked" and linked)))
+    except ValueError:  # over MAX_COMPONENTS
+        return None
+    return view if view.content_length() <= MAX_TEXT else None
+
+
+def fit(post: Post, above: list[Post], found: dict[str, Post], media: dict[str, list[discord.MediaGalleryItem]],
+        notes: dict[str, str], gaps: bool = True) -> discord.ui.LayoutView | None:
+    """The fullest layout within Discord's limits: longest text first, then fewer avatars."""
+    for avatars in ("all", "linked", "none"):
+        for limit in CONTEXT_TEXT_LIMITS:
+            view = layout(post, above, found, media, notes, limit, avatars, gaps)
+            if view is not None:
+                return view
+    return None
+
+
+def in_time_order(posts: list[Post], depth: dict[str, int]) -> list[Post]:
+    # Posts without a time go by distance: the farther from the linked post, the older.
+    return sorted(posts, key=lambda p: (p.created_timestamp or 0, -depth.get(p.id, 0)))
 
 
 class XMedia:
@@ -378,10 +460,10 @@ class XMedia:
             log.info("Could not download %s: %r", url, exc)
             return None
 
-    async def render(self, link: str, max_bytes: int, max_embeds: int = MAX_EMBEDS, max_files: int = MAX_FILES,
-                     context: bool = True) -> Rendered | None:
-        """Linx's own embed for a fixvx post link, with videos uploaded as MP4s and GIFs as GIFs. With context,
-        grey cards for the posts it quotes and replies to go above it, oldest first. None means: post the link."""
+    async def render(self, link: str, max_bytes: int, max_embeds: int = MAX_EMBEDS,
+                     max_files: int = MAX_FILES) -> Rendered | None:
+        """Linx's own embed for a fixvx post link, with videos uploaded as MP4s and GIFs as GIFs, for a reply
+        with several links. The card shows the post it quotes inside it. None means: post the link."""
         id_ = post_id(link)
         if id_ is None:
             return None
@@ -399,10 +481,7 @@ class XMedia:
         if len(main) > max_embeds or len(videos) > max_files:
             log.info("Post %s: too many photos or videos for one reply, posting fixvx", id_)
             return None
-        above, more = await self.context_posts(post, max_embeds - len(main), source) if context else ([], None)
-        if post.quote is not None and any(p is post.quote for p in above):
-            main = build_embeds(post, show_quote=False)  # the quote has a card of its own above
-        embeds = [card for p in above for card in context_cards(p, media_shown=p is source)] + main
+        embeds = main
         files, size, kinds = [], 0, []
         for n, video in enumerate(videos, 1):
             data = None
@@ -442,69 +521,156 @@ class XMedia:
         if post.quote is not None:
             further = ", which quotes another" if post.quote.quote_id else ", which is a reply" if post.quote.reply_to_id else ""
             kinds.append(f"quotes post {post.quote.id}{further}")
+        return Rendered(post.url, embeds, files, size, ", ".join(kinds) or "text")
+
+    async def context(self, post: Post) -> tuple[dict[str, Post], dict[str, int]]:
+        """The posts `post` quotes and replies to, and those that they quote and reply to, nearest first, up to
+        MAX_CONTEXT. Returns them by ID, with how many steps each is from `post`. Each step's posts are
+        fetched together."""
+        found: dict[str, Post] = {}
+        depth: dict[str, int] = {}
+        fallback: dict[str, Post] = {}  # the quote as the API gave it inside the quoting post
+        level: list[str] = []
+
+        def add(id_: str | None, d: int, known: Post | None = None) -> None:
+            if id_ and id_ != post.id and id_ not in depth:
+                depth[id_] = d
+                level.append(id_)
+                if known is not None:
+                    fallback[id_] = known
+
+        add(post.quote_id, 1, post.quote)
+        add(post.reply_to_id, 1)
+        d = 1
+        while level and len(found) < MAX_CONTEXT:
+            batch, level[:] = level[: MAX_CONTEXT - len(found)], []
+            if post.quote is not None and post.quote_id in batch:
+                fetched = {post.quote_id: post.quote}  # render fetched it already
+            else:
+                fetched = {}
+            todo = [id_ for id_ in batch if id_ not in fetched]
+            for id_, got in zip(todo, await asyncio.gather(*(self.fetch_post(id_, lenient=True) for id_ in todo))):
+                fetched[id_] = got or fallback.get(id_)
+            d += 1
+            for id_ in batch:
+                found_post = fetched.get(id_)
+                if found_post is None:
+                    continue
+                found[id_] = found_post
+                add(found_post.quote_id, d, found_post.quote)
+                add(found_post.reply_to_id, d)
+        for p in [post, *found.values()]:
+            if p.quote_id in found:
+                p.quote = found[p.quote_id]  # named from its own answer in the "Quoting" line
+        return found, depth
+
+    async def render_thread(self, link: str, max_bytes: int, max_files: int = MAX_FILES, full: bool = False) -> Thread | None:
+        """A reply for one X post: the post itself last, highlighted, with a box above it for the post it
+        quotes. With full, the whole conversation: a box for each post it quotes and replies to, and that
+        those quote and reply to, oldest first. Each post's photos and videos sit in its own box. Videos
+        stream from X; GIFs are uploaded as GIFs so they loop. None means: post the link."""
+        id_ = post_id(link)
+        if id_ is None:
+            return None
+        post = await self.fetch_post(id_)
+        if post is None:
+            return None
+        if post.sensitive:
+            log.info("Post %s: marked sensitive, posting fixvx so Discord's content filter applies", id_)
+            return None
+        if post.quote_id:
+            post.quote = await self.fetch_post(post.quote_id, lenient=True) or post.quote
+        if full:
+            found, depth = await self.context(post)
+        else:
+            found = {post.quote_id: post.quote} if post.quote_id and post.quote is not None else {}
+            depth = dict.fromkeys(found, 1)
+
+        # Which posts get a box: the start of the thread, then the nearest, while they fit.
+        top = post
+        while top.reply_to_id in found:
+            top = found[top.reply_to_id]
+        order = sorted(found.values(), key=lambda p: depth[p.id])
+        if top is not post:
+            order.remove(top)
+            order.insert(0, top)
+
+        # Each post shows its own media. The linked post shows its quote's when it has none and the quote
+        # has no box. Sensitive posts of context show none.
+        def owner_of_media(p: Post, shown: set[str]) -> Post | None:
+            if p is post and not (p.photos or p.videos) and p.quote_id not in shown:
+                return media_post(p)
+            return p if (p.photos or p.videos) and not p.sensitive else None
+
+        def stand_in(shown: set[str]) -> dict[str, list[discord.MediaGalleryItem]]:
+            """Media to measure the layout with: one item per photo and video, as uploads don't change the count."""
+            items = {}
+            for p in [post] + [found[i] for i in shown if i in found]:
+                src = owner_of_media(p, shown)
+                if src is not None:
+                    items[p.id] = [discord.MediaGalleryItem(u) for u in src.photos] + \
+                                  [discord.MediaGalleryItem(stream_url(v)) for v in src.videos]
+            return items
+
+        notes = {p.id: "media hidden: marked sensitive" for p in found.values() if p.sensitive and (p.photos or p.videos)}
+        above: list[Post] = []
+        if fit(post, [], found, stand_in({post.id}), notes, full) is None:
+            log.info("Post %s: too long for one reply, posting fixvx", id_)
+            return None
+        for p in order:
+            trial = in_time_order(above + [p], depth)
+            shown = {q.id for q in trial} | {post.id}
+            if fit(post, trial, found, stand_in(shown), notes, full) is not None:
+                above = trial
+        shown = {q.id for q in above} | {post.id}
+
+        # The real media: GIFs uploaded so they loop (the linked post's first), everything else from X.
+        files, size, kinds = [], 0, []
+        media: dict[str, list[discord.MediaGalleryItem]] = {}
+        for p in [post] + above[::-1]:
+            src = owner_of_media(p, shown)
+            if src is None:
+                continue
+            items = []
+            for n, video in enumerate(src.videos, 1):
+                name, data = f"x-{src.id}-{n}.gif", None
+                if video.gif and len(files) < max_files:
+                    mp4 = await self.download(video.urls[0], max(0, max_bytes - size))
+                    gif = await mp4_to_gif(mp4) if mp4 is not None else None
+                    data = gif if gif is not None and len(gif) <= max_bytes - size else None
+                    if data is None:
+                        log.info("Post %s: GIF of post %s can't be uploaded (%s), streaming the MP4, which won't loop", id_, src.id,
+                                 "no ffmpeg" if FFMPEG is None else "too big or conversion failed")
+                if data is not None:
+                    files.append(discord.File(io.BytesIO(data), filename=name))
+                    size += len(data)
+                    items.append(discord.MediaGalleryItem(f"attachment://{name}"))
+                    if p is post:
+                        kinds.append(f"GIF {human_size(len(data))}")
+                else:
+                    items.append(discord.MediaGalleryItem(stream_url(video)))
+                    if p is post:
+                        kinds.append("GIF as MP4" if video.gif else "video")
+            items += [discord.MediaGalleryItem(u) for u in src.photos]
+            if p is post and src.photos:
+                kinds.append(f"{len(src.photos)} photo{'s' if len(src.photos) > 1 else ''}")
+            if p is post and src is not post:
+                kinds.append("media from the quoted post")
+            media[p.id] = items
+
+        view = fit(post, above, found, media, notes, full)
+        if view is None:  # can't happen: the stand-ins had the same count
+            log.info("Post %s: reply over Discord's limits, posting fixvx", id_)
+            return None
+        if post.translated_from:
+            kinds.append(f"translated from {language_name(post.translated_from)}")
         if above:
             kinds.append(f"{len(above)} post{'s' if len(above) > 1 else ''} of context")
+        left = len(found) - len(above)
+        if left:
+            kinds.append(f"{left} left for X")
+        quote = post.quote if post.quote_id else None
+        more = not full and bool(post.reply_to_id or (quote is not None and (quote.quote_id or quote.reply_to_id)))
         if more:
-            kinds.append(f"more on X from post {more}")
-        return Rendered(post.url, embeds, files, size, ", ".join(kinds) or "text", more)
-
-    async def context_posts(self, post: Post, room: int, shown: Post | None = None) -> tuple[list[Post], str | None]:
-        """The posts to show above `post`, oldest first: the quote chain from its far end (each quoted post
-        after the posts it replies to), then the posts `post` replies to. So every card replies to or quotes
-        a card above it, and the linked post comes last.
-
-        Returns posts that need at most `room` cards (a post with photos needs one per photo, except
-        `shown`, whose media the linked post's card already shows), and the ID of the first post left out when there's more than fits.
-        When room is short, the posts nearest to the linked post win. The quoted post is post.quote itself,
-        so the caller can tell its card is there."""
-        taken = 0
-        more: str | None = None
-        seen = {post.id}
-
-        async def take(next_id: str, found: Post | None = None) -> Post | None:
-            nonlocal taken, more
-            if taken == room:
-                more = more or next_id
-                return None
-            seen.add(next_id)
-            found = found or await self.fetch_post(next_id, lenient=True)
-            cards = 1 + max(0, len(context_photos(found, found is shown)) - 1) if found is not None else 0
-            if found is None or taken + cards > room:
-                more = more or next_id
-                return None
-            taken += cards
-            return found
-
-        async def parents(of: Post) -> list[Post]:
-            """Up to MAX_PARENTS posts above `of`, nearest first."""
-            nonlocal more
-            found, next_id = [], of.reply_to_id
-            while next_id and next_id not in seen:
-                if len(found) == MAX_PARENTS:
-                    more = more or next_id
-                    break
-                parent = await take(next_id)
-                if parent is None:
-                    break
-                found.append(parent)
-                next_id = parent.reply_to_id
-            return found
-
-        # Nearest first: the quoted post, then what the linked post replies to, then further out.
-        chain: list[tuple[Post, list[Post]]] = []
-        first = await take(post.quote_id, post.quote) if post.quote_id else None
-        own_parents = await parents(post)
-        if first is not None:
-            chain.append((first, await parents(first)))
-            next_id = first.quote_id
-            while next_id and next_id not in seen:
-                quoted = await take(next_id)
-                if quoted is None:
-                    break
-                chain[-1][0].quote = quoted  # name it from its own answer in the "Quoting" line
-                chain.append((quoted, await parents(quoted)))
-                next_id = quoted.quote_id
-        ordered: list[Post] = []
-        for quoted, its_parents in reversed(chain):
-            ordered += its_parents[::-1] + [quoted]
-        return ordered + own_parents[::-1], more
+            kinds.append("more to unroll")
+        return Thread(post.url, view, files, size, ", ".join(kinds) or "text", more)

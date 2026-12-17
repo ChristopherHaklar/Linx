@@ -1,5 +1,6 @@
 import getpass
 import logging
+import re
 import os
 from collections import OrderedDict
 from pathlib import Path
@@ -44,6 +45,9 @@ DEFAULT_SERVER_SETTINGS = ServerSettings(
     fix_x_links=FIX_X, fix_instagram_links=FIX_INSTAGRAM, expand_short_links=EXPAND_SHORT_LINKS, hide_original_embeds=SUPPRESS_ORIGINAL_EMBEDS,
 )
 DELETE_EMOJI = "❌"
+UNROLL_EMOJI = "🧵"
+# The clean post link at the top of Linx's X replies, which 🧵 unrolls.
+CLEAN_POST_RE = re.compile(r"https://x\.com/([A-Za-z0-9_]{1,15})/status/(\d{2,20})")
 
 log = logging.getLogger("linx")
 
@@ -58,6 +62,7 @@ class LinxBot(discord.Client):
         self.expander = ShortLinkExpander() if EXPAND_SHORT_LINKS else None
         self.xmedia = XMedia() if X_API_EMBEDS else None
         self.igmedia = IgMedia(INSTAGRAM_FIX_HOST) if INSTAGRAM_EMBEDS and IgMedia.available() else None
+        self.unrolling: set[int] = set()  # replies being unrolled, so a second 🧵 doesn't do it twice
         self.settings = SettingsStore(DATA_DIR / "linx.db")
         self.server_settings = ServerSettingsStore(DATA_DIR / "linx.db", DEFAULT_SERVER_SETTINGS)
         self.bundler = ReactionBundler(self.send_reaction_bundle)
@@ -256,16 +261,16 @@ async def reply_with_links(bot: LinxBot, message: discord.Message, links: list[s
             return await plain_reply(message, links, place)
 
     budget = message.guild.filesize_limit if message.guild is not None else DM_UPLOAD_LIMIT
+    if links == [links[0]] and sites[0] == "X":
+        return await reply_with_thread(bot, message, links[0], budget, place)
     lines, embeds, files, size, done = [], [], [], 0, []
-    # With one post to embed, an X reply also shows the posts it quotes and replies to. With several,
-    # there's no room for that within Discord's 10 cards, so each X card shows its quote inside it.
-    context = sum(1 for site in sites if site) == 1
+    # With several links, each X card shows its quote inside it, and other links keep Discord's preview.
     async with message.channel.typing():
         for link, site in zip(links, sites):
             rendered = None
             room = (budget - size, MAX_EMBEDS - len(embeds), MAX_FILES - len(files))
             if site == "X":
-                rendered = await bot.xmedia.render(link, *room, context)
+                rendered = await bot.xmedia.render(link, *room)
             elif site == "Instagram":
                 rendered = await bot.igmedia.render(link, *room)
             if rendered is None:
@@ -278,8 +283,6 @@ async def reply_with_links(bot: LinxBot, message: discord.Message, links: list[s
                 size += rendered.size
                 post = post_id(link) if site == "X" else bot.igmedia.post_link(link)[1]
                 done.append(f"{site} embed for post {post} ({rendered.kind})")
-                if rendered.more:
-                    lines.append(f"-# More context on X: <https://x.com/i/status/{rendered.more}>")
     if not embeds:
         return await plain_reply(message, links, place)
     try:
@@ -289,6 +292,65 @@ async def reply_with_links(bot: LinxBot, message: discord.Message, links: list[s
         return await plain_reply(message, links, place)
     log.info("Replied to %s in %s: %s", message.id, place, "; ".join(done))
     return reply
+
+
+async def reply_with_thread(bot: LinxBot, message: discord.Message, link: str, budget: int, place: str) -> discord.Message:
+    """Reply to a message with one X post link: a box for each post it quotes and replies to, oldest
+    first, then the post itself. Its fixvx link if that can't be done."""
+    async with message.channel.typing():
+        thread = await bot.xmedia.render_thread(link, budget)
+    if thread is None:
+        return await plain_reply(message, [link], place)
+    try:
+        reply = await message.reply(view=thread.view, files=thread.files, mention_author=False)
+    except discord.HTTPException as exc:
+        log.info("Could not post Linx's own embed in %s, posting the link instead: %s", place, exc)
+        return await plain_reply(message, [link], place)
+    log.info("Replied to %s in %s: X embed for post %s (%s)", message.id, place, post_id(link), thread.kind)
+    if thread.more:
+        try:
+            await reply.add_reaction(UNROLL_EMOJI)
+        except discord.HTTPException:
+            pass  # No Add Reactions permission there
+    return reply
+
+
+async def unroll(payload: discord.RawReactionActionEvent) -> None:
+    """When someone reacts 🧵 on a Linx X reply that offers it, edit the reply to show the whole conversation."""
+    if payload.user_id == client.user.id or payload.message_author_id not in (None, client.user.id):
+        return
+    if payload.message_id in client.unrolling:
+        return
+    client.unrolling.add(payload.message_id)
+    try:
+        channel = client.get_channel(payload.channel_id) or await client.fetch_channel(payload.channel_id)
+        message = await channel.fetch_message(payload.message_id)
+        if message.author.id != client.user.id or not any(str(r.emoji) == UNROLL_EMOJI and r.me for r in message.reactions):
+            return  # not Linx's, or unrolled already
+        top = next((c.content for c in message.components if getattr(c, "content", None)), "")
+        found = CLEAN_POST_RE.match(top)
+        if found is None:
+            return
+        guild = message.guild
+        budget = guild.filesize_limit if guild is not None else DM_UPLOAD_LIMIT
+        async with channel.typing():
+            thread = await client.xmedia.render_thread(f"https://fixvx.com/{found[1]}/status/{found[2]}", budget, full=True)
+        place = where(channel, guild)
+        if thread is None:
+            log.info("Could not unroll post %s in %s", found[2], place)
+            return
+        await message.edit(view=thread.view, attachments=thread.files)
+        log.info("Unrolled post %s in %s for %s: %s", found[2], place, payload.member or payload.user_id, thread.kind)
+        await message.remove_reaction(UNROLL_EMOJI, client.user)
+        if guild is not None:
+            try:
+                await message.remove_reaction(UNROLL_EMOJI, discord.Object(payload.user_id))
+            except discord.HTTPException:
+                pass  # needs Manage Messages
+    except discord.HTTPException as exc:
+        log.info("Could not unroll %s: %s", payload.message_id, exc)
+    finally:
+        client.unrolling.discard(payload.message_id)
 
 
 async def plain_reply(message: discord.Message, links: list[str], place: str) -> discord.Message:
@@ -316,8 +378,11 @@ async def relay_reply(message: discord.Message) -> None:
 
 @client.event
 async def on_raw_reaction_add(payload: discord.RawReactionActionEvent) -> None:
-    """Delete a Linx link post when the person it was made for (or a moderator) reacts ❌.
-    Otherwise bundle reactions on it and DM them to that person."""
+    """Delete a Linx link post when the person it was made for (or a moderator) reacts ❌, and unroll an X
+    reply on 🧵. Otherwise bundle reactions on it and DM them to that person."""
+    if str(payload.emoji) == UNROLL_EMOJI and client.xmedia is not None:
+        await unroll(payload)
+        return
     if payload.guild_id is None or payload.message_author_id != client.user.id:
         return
     if payload.member is not None and payload.member.bot:
